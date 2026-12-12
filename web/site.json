@@ -2,6 +2,7 @@
   "schema": 3,
   "name": "expgauge",
   "github": "https://github.com/SuperMarioYL/expgauge",
+  "host": "expgauge.lei6393.com",
   "lang": {
     "primary": "zh",
     "toggle": true
@@ -12,7 +13,7 @@
       "zh": "你的 agent 已经无人看管多久了？"
     },
     "sub": {
-      "en": "expgauge tracks cumulative unsupervised exposure — wall-clock time, state-mutating tool calls, and token burn — and forces a human review checkpoint before things go sideways.",
+      "en": "expgauge tracks cumulative unsupervised exposure — wall-clock time, filesystem mutations, and token burn — and forces a human review checkpoint before things go sideways.",
       "zh": "expgauge 追踪累计暴露量（运行时长、状态变更、token 消耗），在越过阈值时强制暂停，等待人工审查后才放行。"
     },
     "href": "#quickstart"
@@ -34,8 +35,8 @@
         "zh": "阈值强制审查"
       },
       "body": {
-        "en": "When cumulative exposure crosses a configurable threshold (default: 2 hours / 50 mutations / 1M tokens), expgauge sends SIGTSTP to the agent process and blocks on a human review prompt. The agent cannot continue until you say yes.",
-        "zh": "当累计暴露量越过可配置阈值（默认：2 小时 / 50 次变更 / 100 万 token），expgauge 向 agent 进程发送 SIGTSTP 并阻塞在人工审查提示上。agent 在你确认前不会继续运行。"
+        "en": "When cumulative exposure crosses a configurable threshold (default: 2 hours / 50 mutations / 1M tokens), expgauge sends SIGTSTP to the identified agent process and blocks on a human review prompt. The paused run cannot continue until a person answers it.",
+        "zh": "当累计暴露量越过可配置阈值（默认：2 小时 / 50 次变更 / 100 万 token），expgauge 向已定位的 agent 进程发送 SIGTSTP 并阻塞在人工审查提示上。被暂停的运行在人工应答前不会继续。"
       }
     },
     {
@@ -44,8 +45,8 @@
         "zh": "为本地国产模型而建"
       },
       "body": {
-        "en": "Qwen3.8 running 8+ hours non-stop. DeepSeek-Reasonix at 35k stars saying 'leave it running.' The local-model economics make unattended runs viable — expgauge is the safety layer for that paradigm.",
-        "zh": "Qwen3.8 连续 8 小时不停。DeepSeek-Reasonix 35k 星标榜'leave it running'。本地模型的经济性让无人值守运行成为可能——expgauge 就是这个模式的安全层。"
+        "en": "Developers running coding agents on local models like Qwen3 and DeepSeek leave them unattended for 8+ hours at a stretch, and the community celebrates '8 hours non-stop' as a breakthrough. The only safety mechanism is your own trust; expgauge adds the run-level review checkpoint that workflow is missing.",
+        "zh": "在 Qwen3、DeepSeek 等本地模型上跑 coding agent 的开发者，经常一放就是 8 小时以上；社区把「8 小时不间断」当作突破，而唯一的安全机制是你自己的信任。expgauge 为这种工作流补上缺失的运行级审查检查点。"
       }
     }
   ],
@@ -55,8 +56,8 @@
       "zh": "看看它怎么工作"
     },
     "note": {
-      "en": "Nine steps recorded from a real sandboxed run: expgauge watches a fake agent, pauses at a 3-second threshold, reopens the window after review, and exports the timeline. Commands and output match docs/demo-results.json.",
-      "zh": "九步来自一次真实沙箱运行：expgauge 监控一个假 agent，在 3 秒阈值处暂停，审查后重置窗口并导出时间线。命令与输出与 docs/demo-results.json 一致。"
+      "en": "Nine steps recorded from a real sandboxed run on v0.4.0: expgauge watches a fake agent, pauses at a 3-second threshold, reopens the window after review, and exports the timeline. Commands and output match docs/demo-results.json; release changes are recorded in CHANGELOG.md.",
+      "zh": "九步来自一次 v0.4.0 的真实沙箱运行：expgauge 监控一个假 agent，在 3 秒阈值处暂停，审查后重置窗口并导出时间线。命令与输出与 docs/demo-results.json 一致，版本变更见仓库内的 CHANGELOG.md。"
     },
     "source": "https://github.com/SuperMarioYL/expgauge",
     "steps": [
@@ -230,16 +231,24 @@
   },
   "limitations": [
     {
-      "zh": "expgauge 通过解析 agent 日志来估算 token 消耗；准确性取决于日志格式。",
-      "en": "expgauge estimates token burn by parsing agent logs; accuracy depends on log format."
+      "zh": "token 消耗通过解析 agent 日志中的 `total_tokens: N` 一类行来估算；准确性取决于日志格式。",
+      "en": "Token burn is estimated by parsing agent log lines such as `total_tokens: N`; accuracy depends on the agent's log format."
     },
     {
-      "zh": "强制暂停使用 SIGTSTP（仅限 Unix）；Windows 上不支持暂停，会返回错误。",
-      "en": "Force-pause uses SIGTSTP (Unix only); on Windows pausing is unsupported and reports an error."
+      "zh": "强制暂停使用 SIGTSTP、恢复使用 SIGCONT，两者都仅限 Unix；Windows 上暂停会返回错误，而不是静默什么都不做。",
+      "en": "The forced pause uses SIGTSTP and the resume uses SIGCONT; both are Unix-only, and on Windows pausing reports an error instead of silently doing nothing."
     },
     {
-      "zh": "文件系统变更检测使用 fsnotify；网络挂载路径可能存在事件延迟。",
-      "en": "Filesystem mutation detection uses fsnotify; network-mounted paths may have event latency."
+      "zh": "状态变更统计的是 fsnotify 事件，因此一次文件创建可能根据写入方贡献不止一个事件。",
+      "en": "Mutations count fsnotify events, so one file create can contribute more than one event depending on the writer."
+    },
+    {
+      "zh": "时间线保存器每分钟追加一个快照；在写入第一个快照之前，export 会以 1 退出并提示 \"no timeline found\"，而不是写一个空文件。",
+      "en": "The timeline saver appends one snapshot per minute; until the first snapshot is written, export exits 1 with \"no timeline found\" instead of writing an empty file."
+    },
+    {
+      "zh": "演示使用沙箱中的 `sleep` 进程充当 agent；没有运行真实的 coding 模型。",
+      "en": "The demo uses a sandboxed `sleep` process as the agent; no real coding model was run."
     }
   ],
   "scene": {
@@ -250,12 +259,12 @@
   "story": {
     "intro": {
       "title": {
-        "zh": "从'leave it running'开始",
-        "en": "It starts with 'leave it running'"
+        "zh": "从无人值守开始",
+        "en": "It starts with an unattended run"
       },
       "body": {
-        "zh": "DeepSeek-Reasonix 有 35,000 星标，它说'leave it running'——让 agent 一直跑。Qwen3.8 让本地模型连续 8 小时工作成为现实。但是当 agent 无人看管地运行数小时，谁来喊停？",
-        "en": "DeepSeek-Reasonix has 35,000 stars and says 'leave it running.' Qwen3.8 makes 8-hour non-stop local agent work a reality. But when an agent runs unsupervised for hours, who calls a halt?"
+        "zh": "DeepSeek-Reasonix 已有 35,000 星标，它让 agent 在你设定的边界内自行工作；Qwen3、DeepSeek 等本地模型让 8 小时不间断运行成为可能。但当 agent 无人看管地跑上数小时，谁来喊停？",
+        "en": "DeepSeek-Reasonix has 35,000 stars and lets an agent work on its own within limits you set; local models like Qwen3 and DeepSeek make 8-hour non-stop runs viable. But when an agent runs unsupervised for hours, who calls a halt?"
       }
     },
     "sections": [
@@ -287,8 +296,8 @@
           "en": "From 'I Have Been Clawed' to prevention"
         },
         "body": {
-          "zh": "社区建了 I Have Been Clawed——一个 coding agent 事故索引。但它是事后编目，不是事前预防。expgauge 在事故发生前就强制你回头看一眼。",
-          "en": "The community built I Have Been Clawed — an index of coding agent incidents. But it catalogs after damage, not before. expgauge forces you to look back before things go wrong."
+          "zh": "社区建了 I Have Been Clawed——一个有出处的 AI agent 事故档案。但它只是事后编目，不是事前预防。expgauge 在事故发生前就强制你回头看一眼。",
+          "en": "The community built I Have Been Clawed — a sourced archive of AI agent incidents. But it catalogs after damage, not before. expgauge forces you to look back before things go wrong."
         },
         "image": {
           "light": "/assets/incident-light.svg",
@@ -319,7 +328,7 @@
     ]
   },
   "meta": {
-    "content_version": "2",
+    "content_version": "v0.4.0",
     "source_version": "v0.4.0",
     "visual_profile": "neon-particle",
     "web_factory_ref": "03e7ec8a416f868b847d13b3023bf7d1215db767"
