@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 )
 
 // Process describes a detected coding-agent process.
@@ -77,12 +76,6 @@ func findByName(pattern string) (int, error) {
 		return 0, fmt.Errorf("parse pgrep output: %w", err)
 	}
 	return pid, nil
-}
-
-// pidAlive returns nil if the process is running.
-func pidAlive(pid int) error {
-	// Signal 0 checks existence without sending a real signal.
-	return syscall.Kill(pid, syscall.Signal(0))
 }
 
 // nameForPID returns a human-readable name for the PID.

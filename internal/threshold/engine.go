@@ -4,8 +4,6 @@ package threshold
 
 import (
 	"fmt"
-	"runtime"
-	"syscall"
 
 	"github.com/SuperMarioYL/expgauge/internal/metrics"
 )
@@ -103,26 +101,20 @@ func pct(current, limit int64) float64 {
 	return float64(current) / float64(limit)
 }
 
-// ForcePause sends SIGTSTP to the agent process so it stops until reviewed.
-// On non-Unix systems this is a no-op (returns nil) since signals are not
-// available; the TUI review prompt provides the blocking there.
+// ForcePause stops the agent process until a human review resumes it.
+// The platform-specific signal handling lives in pause_unix.go and
+// pause_windows.go; Windows does not support suspending another process.
 func ForcePause(pid int) error {
 	if pid <= 0 {
 		return fmt.Errorf("invalid pid: %d", pid)
 	}
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	return syscall.Kill(pid, syscall.SIGTSTP)
+	return pauseProcess(pid)
 }
 
-// ForceResume sends SIGCONT to resume a paused agent process.
+// ForceResume resumes an agent process previously paused by ForcePause.
 func ForceResume(pid int) error {
 	if pid <= 0 {
 		return fmt.Errorf("invalid pid: %d", pid)
 	}
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	return syscall.Kill(pid, syscall.SIGCONT)
+	return resumeProcess(pid)
 }

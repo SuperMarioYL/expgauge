@@ -77,7 +77,7 @@
   "results": {
     "cast": "assets/demo.cast (asciicast v2, 100x30, 25 events)",
     "cast_duration_sec": 7.75,
-    "played_back_through": "asciinema cat",
+    "played_back_through": "asciinema play",
     "timeline_lines": 1,
     "timeline_bytes": 90,
     "pause_delivered": true,
@@ -90,9 +90,9 @@
   ],
   "limitations": [
     "Token burn is estimated by parsing agent log lines such as `total_tokens: N`; accuracy depends on the agent's log format.",
-    "The forced pause uses SIGTSTP and the resume uses SIGCONT; both are Unix-only and are no-ops on Windows.",
+    "The forced pause uses SIGTSTP and the resume uses SIGCONT; both are Unix-only, and on Windows pausing reports an error instead of silently doing nothing.",
     "Mutations count fsnotify events, so one file create can contribute more than one event depending on the writer.",
-    "The timeline saver appends one snapshot per minute, so a run shorter than about a minute exports an empty file.",
+    "The timeline saver appends one snapshot per minute; until the first snapshot is written, export exits 1 with \"no timeline found\" instead of writing an empty file.",
     "The demo uses a sandboxed `sleep` process as the agent; no real coding model was run."
   ]
 }
