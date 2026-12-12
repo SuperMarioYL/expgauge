@@ -82,8 +82,20 @@ type Accumulator struct {
 	logBoundaryKnown bool   // logConsumed points at a verified line boundary
 	logSize          int64  // file size observed at the last tail read
 
+	// scanCounted maps a path credited by the registration scan of a freshly
+	// created directory to when it was credited. A Create event for the path is
+	// a duplicate; a Write event within scanGrace is the write that was still
+	// in flight when the watch was installed and belongs to the same creation
+	// burst. Owned by the event loop; no extra lock is needed.
+	scanCounted map[string]time.Time
+
 	watchErr error // last fsnotify error; non-nil marks the run degraded
 }
+
+// scanGrace bounds how long a Write event for a scan-credited path is treated
+// as part of the creation burst. A write that raced the registration scan is
+// delivered within milliseconds; later edits count normally.
+const scanGrace = time.Second
 
 // NewAccumulator creates an accumulator that watches the given paths for
 // file mutations and parses the given log file for token usage.
@@ -113,10 +125,11 @@ func NewAccumulator(watchPaths []string, logPath string) (*Accumulator, error) {
 		}
 	}
 	return &Accumulator{
-		watcher: w,
-		logPath: logPath,
-		stopCh:  make(chan struct{}),
-		doneCh:  make(chan struct{}),
+		watcher:     w,
+		logPath:     logPath,
+		stopCh:      make(chan struct{}),
+		doneCh:      make(chan struct{}),
+		scanCounted: make(map[string]time.Time),
 	}, nil
 }
 
@@ -124,18 +137,29 @@ func NewAccumulator(watchPaths []string, logPath string) (*Accumulator, error) {
 // watcher. .git and symlinked directories are skipped: the former is noise,
 // and filepath.WalkDir does not follow the latter.
 func watchSubdirectories(w *fsnotify.Watcher, root string) error {
+	return walkWatchTree(w, root, nil)
+}
+
+// walkWatchTree adds root and every directory below it to the watcher. When
+// visit is non-nil it is called for every entry except root itself.
+func walkWatchTree(w *fsnotify.Watcher, root string, visit func(path, name string)) error {
 	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.Type()&os.ModeSymlink != 0 || !d.IsDir() {
+		if d.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
-		if d.Name() == ".git" {
-			return filepath.SkipDir
+		if d.IsDir() {
+			if d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			if err := w.Add(path); err != nil {
+				return fmt.Errorf("watch %s: %w", path, err)
+			}
 		}
-		if err := w.Add(path); err != nil {
-			return fmt.Errorf("watch %s: %w", path, err)
+		if path != root && visit != nil {
+			visit(path, d.Name())
 		}
 		return nil
 	})
@@ -242,19 +266,56 @@ func (a *Accumulator) handleEvent(event fsnotify.Event) {
 	if isTempFile(filepath.Base(event.Name)) {
 		return
 	}
+	if event.Op&(fsnotify.Create|fsnotify.Write) != 0 {
+		if creditedAt, counted := a.scanCounted[event.Name]; counted {
+			delete(a.scanCounted, event.Name)
+			// The creation was already credited and the write raced the scan
+			// of the new directory: both describe the same burst.
+			if event.Op&fsnotify.Create != 0 || time.Since(creditedAt) < scanGrace {
+				return
+			}
+		}
+	}
 	a.mu.Lock()
 	a.mutations++
 	a.mu.Unlock()
 
+	if event.Op&(fsnotify.Remove|fsnotify.Rename) != 0 {
+		// The path is gone; a later create must not be mistaken for the one a
+		// registration scan already credited.
+		delete(a.scanCounted, event.Name)
+	}
+
 	// A new directory (or one moved into the tree) must be watched before any
-	// file created inside it can be counted. Its existing contents are
-	// registered too, but the Create event itself counts once.
+	// file created inside it can be counted. A directory the event created is
+	// credited together with the entries already inside it, because their own
+	// Create events never reach a watch installed after they were made.
 	if event.Op&(fsnotify.Create|fsnotify.Rename) != 0 {
 		if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
-			if err := watchSubdirectories(a.watcher, event.Name); err != nil {
-				a.recordWatchError(err)
-			}
+			a.watchNewDirectory(event.Name, event.Op&fsnotify.Create != 0)
 		}
+	}
+}
+
+// watchNewDirectory registers a directory introduced by an event and its
+// current subtree. When created is true the directory was just made, so every
+// entry in the scan either pre-dates the new watch (its Create event was never
+// delivered) or raced the scan (its event is queued): credit each entry once
+// here and remember the path so a duplicate event is suppressed. A rename
+// event that reports an existing directory does not credit its contents,
+// because those pre-date the run.
+func (a *Accumulator) watchNewDirectory(root string, created bool) {
+	err := walkWatchTree(a.watcher, root, func(path, name string) {
+		if !created || isTempFile(name) {
+			return
+		}
+		a.mu.Lock()
+		a.mutations++
+		a.mu.Unlock()
+		a.scanCounted[path] = time.Now()
+	})
+	if err != nil {
+		a.recordWatchError(err)
 	}
 }
 

@@ -3,6 +3,7 @@ package metrics
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -440,6 +441,42 @@ func TestMutationsCountNestedTree(t *testing.T) {
 
 	appendLogLine(t, b, "package newpkg\n")
 	waitForMutations(t, acc, 6)
+}
+
+// A directory and its first file created in the same instant must add two
+// mutations. fsnotify only starts reporting entries once the new directory's
+// watch is registered, so the file's own Create event can be lost; the
+// registration scan must credit it instead. Each attempt writes the file
+// immediately after mkdir, with no wait for the new watch.
+func TestMutationsCountSimultaneousDirectoryAndFile(t *testing.T) {
+	root := t.TempDir()
+	acc, err := NewAccumulator([]string{root}, "")
+	if err != nil {
+		t.Fatalf("NewAccumulator: %v", err)
+	}
+	if err := acc.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer acc.Stop()
+
+	for i := range 5 {
+		dir := filepath.Join(root, fmt.Sprintf("newpkg%d", i))
+		if err := os.Mkdir(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "b.go"), []byte("package b\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		want := (i + 1) * 2
+		waitForMutations(t, acc, want)
+		// Give any late duplicate event a chance to surface; the burst must
+		// count each creation once.
+		time.Sleep(100 * time.Millisecond)
+		if got := acc.Snapshot().Mutations; got != want {
+			t.Fatalf("attempt %d: mutations = %d, want exactly %d", i+1, got, want)
+		}
+	}
 }
 
 // Top-level counting keeps working exactly as before.

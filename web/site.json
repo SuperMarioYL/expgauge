@@ -55,24 +55,82 @@
       "zh": "看看它怎么工作"
     },
     "note": {
-      "en": "expgauge watches your agent process, renders a live TUI badge, and pauses at thresholds.",
-      "zh": "expgauge 监控你的 agent 进程，渲染实时 TUI 徽章，在阈值触发时暂停。"
+      "en": "Nine steps recorded from a real sandboxed run: expgauge watches a fake agent, pauses at a 3-second threshold, reopens the window after review, and exports the timeline. Commands and output match docs/demo-results.json.",
+      "zh": "九步来自一次真实沙箱运行：expgauge 监控一个假 agent，在 3 秒阈值处暂停，审查后重置窗口并导出时间线。命令与输出与 docs/demo-results.json 一致。"
     },
     "source": "https://github.com/SuperMarioYL/expgauge",
     "steps": [
       {
-        "label": "Start watching",
-        "body": "Attach expgauge to your agent process",
-        "command": "expgauge watch --pid 12345",
-        "output": "expgauge v0.4.0  watching PID 12345\nthresholds: 2h0m0s / 50 mutations / 1000000 tokens\n\n┌─ exposure badge ───────────────┐\n│ wall-clock  0h 12m 34s  ██████░ │\n│ mutations   8             ███░  │\n│ tokens      234K          ██░   │\n│ status      OK                  │\n└────────────────────────────────┘",
-        "image": "/assets/demo-start.svg"
+        "label": "Live badge and threshold pause",
+        "body": "Attach expgauge to the fake agent and cross the 3-second wall-clock threshold.",
+        "command": "expgauge watch --pid <fake agent> --paths <work dir> --log <sandbox>/agent.log",
+        "output": " expgauge  exposure badge\n\n  status: OK\n\n  wall 2s  ██████████░░░░░░  67%\n  mut  1   ░░░░░░░░░░░░░░░░  2%\n  tok  0   ░░░░░░░░░░░░░░░░  0%\n\n  [q] quit\n\n ⚠ THRESHOLD EXCEEDED\n\nThe agent has crossed an exposure threshold:\n\n  wall-clock:  3s\n\n  Review the agent's work. Continue? [y/n]",
+        "image": "/assets/demo/step-1-light.svg",
+        "imageDark": "/assets/demo/step-1-dark.svg"
       },
       {
-        "label": "Threshold hit",
-        "body": "Agent crosses the 2-hour threshold — forced pause",
+        "label": "Declined prompt leaves the agent stopped",
+        "body": "The declined prompt leaves the paused agent in state T.",
+        "command": "ps -o pid=,stat= -p 98732",
+        "output": "98732 T",
+        "image": "/assets/demo/step-2-light.svg",
+        "imageDark": "/assets/demo/step-2-dark.svg"
+      },
+      {
+        "label": "Status while paused",
+        "body": "Status reports the paused window: wall 6s, 1 mutation, 4.2K tokens, 0 reviews.",
         "command": "expgauge status",
-        "output": "expgauge status\n  pid:         12345\n  wall-clock:  2h03m12s  (102% of 2h00m00s)\n  mutations:   47  (94% of 50)\n  tokens:      2.3M  (230% of 1.0M)\n  reviews:     0\n  state:       PAUSED (awaiting review)\n\n⚠  Threshold exceeded. Review the agent's actions, then continue [y/N] —\n   approving a review restarts all three exposure counters.",
-        "image": "/assets/demo-paused.svg"
+        "output": "expgauge status\n  pid:         98732\n  started:     2026-12-13T03:43:47+08:00\n  last review: 2026-12-13T03:43:47+08:00\n  wall-clock:  6s  (200% of 3s)\n  mutations:   1  (2% of 50)\n  tokens:      4.2K  (0% of 1.0M)\n  reviews:     0\n  state:       PAUSED (awaiting review)",
+        "image": "/assets/demo/step-3-light.svg",
+        "imageDark": "/assets/demo/step-3-dark.svg"
+      },
+      {
+        "label": "Review resumes the agent and resets the window",
+        "body": "A review checkpoint sends SIGCONT and restarts the exposure window.",
+        "command": "expgauge review",
+        "output": "review checkpoint recorded — exposure window reset",
+        "image": "/assets/demo/step-4-light.svg",
+        "imageDark": "/assets/demo/step-4-dark.svg"
+      },
+      {
+        "label": "Agent running again",
+        "body": "The agent process is running again in state S.",
+        "command": "ps -o pid=,stat= -p 98732",
+        "output": "98732 S",
+        "image": "/assets/demo/step-5-light.svg",
+        "imageDark": "/assets/demo/step-5-dark.svg"
+      },
+      {
+        "label": "Status after review",
+        "body": "After the review all three counters restart; reviews is 1.",
+        "command": "expgauge status",
+        "output": "expgauge status\n  pid:         98732\n  started:     2026-12-13T03:43:47+08:00\n  last review: 2026-12-13T03:43:53+08:00\n  wall-clock:  0s  (0% of 3s)\n  mutations:   0  (0% of 50)\n  tokens:      0  (0% of 1.0M)\n  reviews:     1",
+        "image": "/assets/demo/step-6-light.svg",
+        "imageDark": "/assets/demo/step-6-dark.svg"
+      },
+      {
+        "label": "Export a longer run",
+        "body": "A longer watched run records the snapshot that the export copies.",
+        "command": "expgauge watch --pid <fake agent> --paths <work dir> --log <sandbox>/agent.log  # 67s, then q",
+        "output": "expgauge status\n  pid:         99326\n  started:     2026-12-13T03:44:12+08:00\n  last review: 2026-12-13T03:44:12+08:00\n  wall-clock:  1m08s  (1% of 2h00m00s)\n  mutations:   2  (4% of 50)\n  tokens:      8.1K  (1% of 1.0M)\n  reviews:     0",
+        "image": "/assets/demo/step-7-light.svg",
+        "imageDark": "/assets/demo/step-7-dark.svg"
+      },
+      {
+        "label": "Export to JSONL",
+        "body": "The 60-second saver leaves one snapshot, exported as a single JSONL line.",
+        "command": "expgauge export -o run.jsonl",
+        "output": "{\"ts\":\"2026-12-13T03:45:12.949467+08:00\",\"wall_clock_sec\":60,\"mutations\":2,\"tokens\":8100}",
+        "image": "/assets/demo/step-8-light.svg",
+        "imageDark": "/assets/demo/step-8-dark.svg"
+      },
+      {
+        "label": "Refuse to export over the timeline being read",
+        "body": "The export refuses to overwrite the timeline it is reading and exits 1.",
+        "command": "expgauge export -o ~/.expgauge/timeline.jsonl",
+        "output": "Error: refusing to export over the timeline being read: output /tmp/expgauge-export-demo/home/.expgauge/timeline.jsonl and source /tmp/expgauge-export-demo/home/.expgauge/timeline.jsonl are the same file",
+        "image": "/assets/demo/step-9-light.svg",
+        "imageDark": "/assets/demo/step-9-dark.svg"
       }
     ]
   },
