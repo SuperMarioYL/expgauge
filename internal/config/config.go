@@ -31,7 +31,7 @@ type AgentConfig struct {
 type Config struct {
 	WatchPaths []string    `json:"watch_paths"`
 	Thresholds Thresholds  `json:"thresholds"`
-	Agent      AgentConfig  `json:"agent"`
+	Agent      AgentConfig `json:"agent"`
 }
 
 // Default returns the built-in default configuration.
@@ -104,7 +104,7 @@ func parseYAML(data []byte, cfg *Config) error {
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	var section string
-	for scanner.Scan() {
+	for line := 1; scanner.Scan(); line++ {
 		raw := scanner.Text()
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
@@ -113,15 +113,16 @@ func parseYAML(data []byte, cfg *Config) error {
 		indent := len(raw) - len(strings.TrimLeft(raw, " "))
 
 		if indent == 0 {
-			if strings.HasSuffix(trimmed, ":") {
-				section = strings.TrimSuffix(trimmed, ":")
+			header := strings.TrimSpace(stripComment(trimmed))
+			if strings.HasSuffix(header, ":") {
+				section = strings.TrimSuffix(header, ":")
 			}
 			continue
 		}
 
 		if strings.HasPrefix(trimmed, "- ") || trimmed == "-" {
-			val := strings.TrimSpace(strings.TrimPrefix(trimmed, "-"))
-			val = unquote(val)
+			item := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(trimmed), "-"))
+			val := unquote(strings.TrimSpace(stripComment(item)))
 			if section == "watch_paths" {
 				cfg.WatchPaths = append(cfg.WatchPaths, val)
 			}
@@ -133,23 +134,40 @@ func parseYAML(data []byte, cfg *Config) error {
 			continue
 		}
 		key := strings.TrimSpace(parts[0])
-		val := unquote(strings.TrimSpace(parts[1]))
-		applyKV(cfg, section, key, val)
+		val := unquote(strings.TrimSpace(stripComment(strings.TrimSpace(parts[1]))))
+		if err := applyKV(cfg, section, key, val); err != nil {
+			return fmt.Errorf("line %d: %w", line, err)
+		}
 	}
 	return scanner.Err()
 }
 
 // applyKV sets a single config field based on the current section and key.
-func applyKV(cfg *Config, section, key, val string) {
+// A recognized numeric threshold with an unparseable value is an error rather
+// than a silent fallback: quietly restoring the default would pause later (or
+// not at all) than the limit the user configured.
+func applyKV(cfg *Config, section, key, val string) error {
 	switch section {
 	case "thresholds":
 		switch key {
 		case "wall_clock_sec":
-			cfg.Thresholds.WallClockSec = parseInt64(val, cfg.Thresholds.WallClockSec)
+			n, err := parseInt64(val)
+			if err != nil {
+				return fmt.Errorf("thresholds.wall_clock_sec: %w", err)
+			}
+			cfg.Thresholds.WallClockSec = n
 		case "mutations":
-			cfg.Thresholds.Mutations = parseInt(val, cfg.Thresholds.Mutations)
+			n, err := parseInt(val)
+			if err != nil {
+				return fmt.Errorf("thresholds.mutations: %w", err)
+			}
+			cfg.Thresholds.Mutations = n
 		case "tokens":
-			cfg.Thresholds.Tokens = parseInt64(val, cfg.Thresholds.Tokens)
+			n, err := parseInt64(val)
+			if err != nil {
+				return fmt.Errorf("thresholds.tokens: %w", err)
+			}
+			cfg.Thresholds.Tokens = n
 		}
 	case "agent":
 		switch key {
@@ -161,6 +179,35 @@ func applyKV(cfg *Config, section, key, val string) {
 			cfg.Agent.NamePattern = val
 		}
 	}
+	return nil
+}
+
+// stripComment removes an unquoted trailing YAML comment. A '#' starts a
+// comment only at the beginning of the text or after whitespace; quoted
+// values must start their quote at the beginning of the value, so a '#' or an
+// apostrophe inside an unquoted value is left alone.
+func stripComment(s string) string {
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			if i == 0 {
+				quote = c
+			}
+		case '#':
+			if i == 0 || s[i-1] == ' ' || s[i-1] == '\t' {
+				return strings.TrimRight(s[:i], " \t")
+			}
+		}
+	}
+	return s
 }
 
 func unquote(s string) string {
@@ -173,18 +220,18 @@ func unquote(s string) string {
 	return s
 }
 
-func parseInt64(s string, fallback int64) int64 {
+func parseInt64(s string) (int64, error) {
 	n, err := strconv.ParseInt(s, 10, 64)
 	if err != nil {
-		return fallback
+		return 0, fmt.Errorf("invalid integer %q: %w", s, err)
 	}
-	return n
+	return n, nil
 }
 
-func parseInt(s string, fallback int) int {
+func parseInt(s string) (int, error) {
 	n, err := strconv.Atoi(s)
 	if err != nil {
-		return fallback
+		return 0, fmt.Errorf("invalid integer %q: %w", s, err)
 	}
-	return n
+	return n, nil
 }

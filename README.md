@@ -9,7 +9,7 @@
 <a href="https://github.com/SuperMarioYL/expgauge"><img src="https://img.shields.io/badge/Go-1.24+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go" /></a>
 <a href="https://github.com/SuperMarioYL/expgauge/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-7D3CFF?style=flat-square" alt="License" /></a>
 <a href="https://github.com/SuperMarioYL/expgauge"><img src="https://img.shields.io/github/stars/SuperMarioYL/expgauge?style=flat-square&color=7D3CFF&logo=github" alt="Stars" /></a>
-<a href="https://github.com/SuperMarioYL/expgauge/releases"><img src="https://img.shields.io/badge/version-0.3.0-7D3CFF?style=flat-square" alt="Version" /></a>
+<a href="https://github.com/SuperMarioYL/expgauge/releases"><img src="https://img.shields.io/badge/version-0.4.0-7D3CFF?style=flat-square" alt="Version" /></a>
 <a href="https://gitee.com/SuperMarioYL/expgauge"><img src="https://img.shields.io/badge/Gitee-mirror-C71D23?style=flat-square&logo=gitee&logoColor=white" alt="Gitee" /></a>
 
 <br/>
@@ -151,7 +151,7 @@ The agent has crossed an exposure threshold:
 
 ## 配置
 
-配置文件位于 `~/.expgauge.yaml`，所有字段均可选——缺失字段使用内置默认值：
+配置文件位于 `~/.expgauge.yaml`，所有字段均可选——缺失字段使用内置默认值。行尾的 `# 注释` 会被忽略；已识别的阈值字段如果写的不是整数，加载配置会直接报错，而不是悄悄退回默认值：
 
 ```yaml
 # 监控目录列表（文件写入/创建/删除会被计为状态变更）

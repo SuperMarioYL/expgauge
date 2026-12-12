@@ -31,7 +31,7 @@ const (
 // version is the single source for `expgauge --version`; a test asserts it
 // matches the VERSION file at the repo root. Both hold bare semver — git tags
 // carry the v prefix.
-var version = "0.3.0"
+var version = "0.4.0"
 
 var (
 	watchPID   int
@@ -172,6 +172,12 @@ func runWatch(cmd *cobra.Command, args []string) error {
 	}
 
 	onPauseChange := func(paused bool) {
+		if paused && pid <= 0 {
+			// Without a PID there is no process to pause; reporting a pause we
+			// never delivered would make `status` claim the agent is stopped
+			// while it keeps running.
+			return
+		}
 		acc.SetPaused(paused)
 		_ = saveState(acc.ToRunState(pid, cfg.WatchPaths))
 	}
@@ -223,8 +229,9 @@ func runStatus(cmd *cobra.Command, args []string) error {
 	}
 	cfg, err := config.Load()
 	if err != nil {
-		def := config.Default()
-		cfg = &def
+		// Falling back to defaults here would show threshold usage against
+		// limits the user did not configure; report the broken config instead.
+		return fmt.Errorf("load config: %w", err)
 	}
 	exp := metrics.ExposureFromRunState(*rs)
 	res := threshold.New(threshold.Thresholds{
@@ -256,6 +263,7 @@ func runReview(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("no active run found (run 'expgauge watch' first): %w", err)
 	}
+	wasPaused, pid := rs.Paused, rs.PID
 	rs.LastReview = time.Now()
 	rs.Paused = false
 	rs.Reviews++
@@ -266,6 +274,13 @@ func runReview(cmd *cobra.Command, args []string) error {
 	rs.Tokens = 0
 	if err := saveState(*rs); err != nil {
 		return fmt.Errorf("save state: %w", err)
+	}
+	// A review of a paused run is also the resume action: without SIGCONT the
+	// agent stays stopped after the command reports success.
+	if wasPaused && pid > 0 {
+		if err := threshold.ForceResume(pid); err != nil {
+			return fmt.Errorf("review recorded, but resume agent pid %d: %w", pid, err)
+		}
 	}
 	fmt.Println("review checkpoint recorded — exposure window reset")
 	return nil
@@ -280,10 +295,51 @@ func runExport(cmd *cobra.Command, args []string) error {
 	if _, err := os.Stat(tlPath); err != nil {
 		return fmt.Errorf("no timeline found (run 'expgauge watch' first): %w", err)
 	}
-	if exportOut != "" {
-		return export.ExportTimeline(tlPath, fileWriter(exportOut))
+	if exportOut == "" {
+		return export.ExportTimeline(tlPath, os.Stdout)
 	}
-	return export.ExportTimeline(tlPath, os.Stdout)
+	return exportTimelineToFile(tlPath, exportOut)
+}
+
+// exportTimelineToFile copies the timeline into path. It refuses to write over
+// the timeline it is reading, and it replaces the destination only after the
+// copy completed so a failed export cannot destroy earlier output.
+func exportTimelineToFile(srcPath, dstPath string) error {
+	srcAbs, err := filepath.Abs(srcPath)
+	if err != nil {
+		return fmt.Errorf("resolve timeline path: %w", err)
+	}
+	dstAbs, err := filepath.Abs(dstPath)
+	if err != nil {
+		return fmt.Errorf("resolve output path: %w", err)
+	}
+	if srcInfo, err := os.Stat(srcAbs); err == nil {
+		if dstInfo, err := os.Stat(dstAbs); err == nil && os.SameFile(srcInfo, dstInfo) {
+			return fmt.Errorf("refusing to export over the timeline being read: output %s and source %s are the same file", dstAbs, srcAbs)
+		}
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(dstPath), "."+filepath.Base(dstPath)+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("create temporary output: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // no-op once the rename succeeds
+
+	if err := export.ExportTimeline(srcPath, tmp); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temporary output: %w", err)
+	}
+	if err := os.Chmod(tmpName, 0644); err != nil {
+		return fmt.Errorf("set output permissions: %w", err)
+	}
+	if err := os.Rename(tmpName, dstPath); err != nil {
+		return fmt.Errorf("replace %s: %w", dstPath, err)
+	}
+	return nil
 }
 
 // --- state file helpers ---
@@ -333,15 +389,6 @@ func loadState() (*metrics.RunState, error) {
 		return nil, err
 	}
 	return &rs, nil
-}
-
-func fileWriter(path string) *os.File {
-	f, err := os.Create(path)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: create %s: %v\n", path, err)
-		os.Exit(1)
-	}
-	return f
 }
 
 // fmtDuration renders seconds as h m s.
