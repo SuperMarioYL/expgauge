@@ -147,6 +147,8 @@ The agent has crossed an exposure threshold:
 
 输入 `y` 继续（重置全部三项暴露计数），输入 `n` 退出监控。
 
+暂停只会发给已定位的 agent 进程：没有 `--pid`、`agent.pid_file` 或 `agent.name_pattern` 时，徽章会明确提示「未暂停」，`status` 也不会显示 PAUSED；信号发送失败同样会显示在提示里。重启 `expgauge watch` 会接着 `run.json` 中已持久化的暴露窗口继续计时与计数，只有 `review` 会重置。若 watcher 报告错误（例如事件队列溢出），徽章和 `status` 会显示 DEGRADED，而不是把可能漏计的运行显示为 OK。
+
 ---
 
 ## 配置

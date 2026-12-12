@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"bufio"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,11 +76,12 @@ func TestAccumulator_Review(t *testing.T) {
 }
 
 func TestAccumulator_ToRunState(t *testing.T) {
-	logPath := filepath.Join(t.TempDir(), "agent.log")
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "agent.log")
 	if err := os.WriteFile(logPath, nil, 0644); err != nil {
 		t.Fatal(err)
 	}
-	acc, err := NewAccumulator([]string{"/tmp"}, logPath)
+	acc, err := NewAccumulator([]string{dir}, logPath)
 	if err != nil {
 		t.Fatalf("NewAccumulator: %v", err)
 	}
@@ -88,15 +90,15 @@ func TestAccumulator_ToRunState(t *testing.T) {
 	}
 	defer acc.Stop()
 
-	rs := acc.ToRunState(12345, []string{"/tmp"})
+	rs := acc.ToRunState(12345, []string{dir})
 	if rs.PID != 12345 {
 		t.Errorf("pid = %d, want 12345", rs.PID)
 	}
 	if rs.LogPath != logPath {
 		t.Errorf("log_path = %q, want %q", rs.LogPath, logPath)
 	}
-	if len(rs.WatchPaths) != 1 || rs.WatchPaths[0] != "/tmp" {
-		t.Errorf("watch_paths = %v, want [/tmp]", rs.WatchPaths)
+	if len(rs.WatchPaths) != 1 || rs.WatchPaths[0] != dir {
+		t.Errorf("watch_paths = %v, want [%s]", rs.WatchPaths, dir)
 	}
 	if rs.StartedAt.IsZero() {
 		t.Error("started_at should not be zero")
@@ -342,5 +344,381 @@ func TestTailLog_SurvivesReplacement(t *testing.T) {
 	acc.tailLog()
 	if got := acc.Snapshot().Tokens; got != 14000 {
 		t.Errorf("tokens after rotation = %d, want 14000", got)
+	}
+}
+
+// waitForMutations polls until the accumulator reports want mutations. File
+// notification delivery is asynchronous, so the assertions wait for the value
+// instead of sleeping a fixed interval.
+func waitForMutations(t *testing.T, acc *Accumulator, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if got := acc.Snapshot().Mutations; got == want {
+			return
+		} else if time.Now().After(deadline) {
+			t.Fatalf("mutations = %d, want %d", got, want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func createEmptyFile(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// waitForWatch polls until the watcher has registered path. A directory that
+// was just created is added to the watcher from the event loop, so a child
+// created immediately after mkdir can otherwise race the registration.
+func waitForWatch(t *testing.T, acc *Accumulator, path string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		for _, watched := range acc.watcher.WatchList() {
+			if watched == path {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("path %s was never registered with the watcher", path)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// fsnotify watches one directory at a time; mutations inside a pre-existing
+// subdirectory must still count.
+func TestMutationsCountNestedTree(t *testing.T) {
+	root := t.TempDir()
+	pkg := filepath.Join(root, "pkg")
+	if err := os.Mkdir(pkg, 0755); err != nil {
+		t.Fatal(err)
+	}
+	seed := filepath.Join(pkg, "seed.go")
+	if err := os.WriteFile(seed, []byte("package pkg\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	acc, err := NewAccumulator([]string{root}, "")
+	if err != nil {
+		t.Fatalf("NewAccumulator: %v", err)
+	}
+	if err := acc.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer acc.Stop()
+
+	createEmptyFile(t, filepath.Join(pkg, "a.go"))
+	waitForMutations(t, acc, 1)
+
+	appendLogLine(t, seed, "// edited\n")
+	waitForMutations(t, acc, 2)
+
+	if err := os.Remove(filepath.Join(pkg, "a.go")); err != nil {
+		t.Fatal(err)
+	}
+	waitForMutations(t, acc, 3)
+
+	// A directory created after startup is watched before its children change.
+	newpkg := filepath.Join(root, "newpkg")
+	if err := os.Mkdir(newpkg, 0755); err != nil {
+		t.Fatal(err)
+	}
+	waitForMutations(t, acc, 4)
+	waitForWatch(t, acc, newpkg)
+
+	b := filepath.Join(newpkg, "b.go")
+	createEmptyFile(t, b)
+	waitForMutations(t, acc, 5)
+
+	appendLogLine(t, b, "package newpkg\n")
+	waitForMutations(t, acc, 6)
+}
+
+// Top-level counting keeps working exactly as before.
+func TestMutationsCountTopLevel(t *testing.T) {
+	root := t.TempDir()
+	acc, err := NewAccumulator([]string{root}, "")
+	if err != nil {
+		t.Fatalf("NewAccumulator: %v", err)
+	}
+	if err := acc.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer acc.Stop()
+
+	path := filepath.Join(root, "main.go")
+	createEmptyFile(t, path)
+	waitForMutations(t, acc, 1)
+
+	appendLogLine(t, path, "package main\n")
+	waitForMutations(t, acc, 2)
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	waitForMutations(t, acc, 3)
+}
+
+// fsnotify's Errors channel is unbuffered. An unreceived error blocks the
+// backend, so the loop must drain it and keep counting events.
+func TestWatchErrorsAreDrainedAndSurfaced(t *testing.T) {
+	root := t.TempDir()
+	acc, err := NewAccumulator([]string{root}, "")
+	if err != nil {
+		t.Fatalf("NewAccumulator: %v", err)
+	}
+	if err := acc.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer acc.Stop()
+
+	wantErr := errors.New("fsnotify: queue overflow")
+	delivered := make(chan struct{})
+	go func() {
+		acc.watcher.Errors <- wantErr
+		close(delivered)
+	}()
+	select {
+	case <-delivered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("delivering a watcher error blocked")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		exp := acc.Snapshot()
+		if exp.Degraded && strings.Contains(exp.WatchError, "queue overflow") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("degraded = %v, watch_error = %q; want a surfaced overflow", exp.Degraded, exp.WatchError)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// The drained error must not stop later events from being counted.
+	createEmptyFile(t, filepath.Join(root, "after-error.go"))
+	waitForMutations(t, acc, 1)
+
+	rs := acc.ToRunState(0, nil)
+	if !rs.Degraded || !strings.Contains(rs.WatchError, "queue overflow") {
+		t.Errorf("run state degraded = %v, watch_error = %q; want the overflow persisted", rs.Degraded, rs.WatchError)
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		acc.Stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop did not return after an error was drained")
+	}
+}
+
+// A restart seeds the persisted window instead of zeroing it.
+func TestResumeSeedsPersistedWindow(t *testing.T) {
+	acc, err := NewAccumulator(nil, "")
+	if err != nil {
+		t.Fatalf("NewAccumulator: %v", err)
+	}
+	if err := acc.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer acc.Stop()
+
+	lastReview := time.Now().Add(-10 * time.Minute)
+	if err := acc.Resume(lastReview, 40, 1234, 2); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+
+	exp := acc.Snapshot()
+	if exp.WallClockSec < 595 || exp.WallClockSec > 605 {
+		t.Errorf("wall_clock_sec = %d, want ~600 measured from the persisted review", exp.WallClockSec)
+	}
+	if exp.Mutations != 40 || exp.Tokens != 1234 {
+		t.Errorf("mutations/tokens = %d/%d, want 40/1234", exp.Mutations, exp.Tokens)
+	}
+	if !exp.LastReview.Equal(lastReview) {
+		t.Errorf("last_review = %v, want %v", exp.LastReview, lastReview)
+	}
+	if rs := acc.ToRunState(0, nil); rs.Reviews != 2 {
+		t.Errorf("reviews = %d, want 2", rs.Reviews)
+	}
+}
+
+func TestResumeRejectsFutureReview(t *testing.T) {
+	acc, err := NewAccumulator(nil, "")
+	if err != nil {
+		t.Fatalf("NewAccumulator: %v", err)
+	}
+	if err := acc.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer acc.Stop()
+
+	if err := acc.Resume(time.Now().Add(time.Hour), 5, 6, 7); err == nil {
+		t.Fatal("Resume accepted a future last_review, want an error")
+	} else if !strings.Contains(err.Error(), "future") {
+		t.Errorf("error = %q, want it to say the review is in the future", err)
+	}
+	if exp := acc.Snapshot(); exp.WallClockSec < 0 {
+		t.Errorf("wall_clock_sec = %d after a rejected resume, want >= 0", exp.WallClockSec)
+	}
+}
+
+// A token record split across polls must be counted once, whole.
+func TestTailLog_WaitsForCompleteLine(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "agent.log")
+	if err := os.WriteFile(logPath, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	acc, err := NewAccumulator(nil, logPath)
+	if err != nil {
+		t.Fatalf("NewAccumulator: %v", err)
+	}
+	if err := acc.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer acc.Stop()
+
+	appendLogLine(t, logPath, "total_tokens: ")
+	acc.tailLog()
+	if got := acc.Snapshot().Tokens; got != 0 {
+		t.Fatalf("tokens = %d after an unterminated fragment, want 0", got)
+	}
+
+	appendLogLine(t, logPath, "12345\n")
+	acc.tailLog()
+	if got := acc.Snapshot().Tokens; got != 12345 {
+		t.Errorf("tokens = %d after completing the line, want 12345", got)
+	}
+}
+
+func TestTailLog_CompletesSplitNumericRecord(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "agent.log")
+	if err := os.WriteFile(logPath, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	acc, err := NewAccumulator(nil, logPath)
+	if err != nil {
+		t.Fatalf("NewAccumulator: %v", err)
+	}
+	if err := acc.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer acc.Stop()
+
+	appendLogLine(t, logPath, "total_tokens: 12")
+	acc.tailLog()
+	if got := acc.Snapshot().Tokens; got != 0 {
+		t.Fatalf("tokens = %d after a split numeric record, want 0", got)
+	}
+
+	appendLogLine(t, logPath, "345\n")
+	acc.tailLog()
+	if got := acc.Snapshot().Tokens; got != 12345 {
+		t.Errorf("tokens = %d after the rest of the record, want 12345", got)
+	}
+}
+
+// The same bytes delivered in one tick still count exactly once.
+func TestTailLog_CompleteLineCountsOnce(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "agent.log")
+	if err := os.WriteFile(logPath, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	acc, err := NewAccumulator(nil, logPath)
+	if err != nil {
+		t.Fatalf("NewAccumulator: %v", err)
+	}
+	if err := acc.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer acc.Stop()
+
+	appendLogLine(t, logPath, "total_tokens: 12345\n")
+	acc.tailLog()
+	acc.tailLog()
+	if got := acc.Snapshot().Tokens; got != 12345 {
+		t.Errorf("tokens = %d after two tails of one complete line, want 12345", got)
+	}
+}
+
+// A truncate-and-rewrite that regrows past the old offset before the next poll
+// must still be read from the start.
+func TestTailLog_TruncateRegrowPastOldOffset(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "agent.log")
+	if err := os.WriteFile(logPath, []byte("total_tokens: 10\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	acc, err := NewAccumulator(nil, logPath)
+	if err != nil {
+		t.Fatalf("NewAccumulator: %v", err)
+	}
+	if err := acc.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer acc.Stop()
+
+	appendLogLine(t, logPath, "total_tokens: 7000\n")
+	acc.tailLog()
+	if got := acc.Snapshot().Tokens; got != 7000 {
+		t.Fatalf("tokens before truncation = %d, want 7000", got)
+	}
+
+	replacement := []byte("total_tokens: 9000\ntotal_tokens: 8000\n")
+	if err := os.Truncate(logPath, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logPath, replacement, 0644); err != nil {
+		t.Fatal(err)
+	}
+	acc.tailLog()
+	if got := acc.Snapshot().Tokens; got != 24000 {
+		t.Errorf("tokens after truncate+regrow = %d, want 24000 (7000+9000+8000)", got)
+	}
+}
+
+// A replacement shorter than the old offset keeps working through the size
+// drop path.
+func TestTailLog_TruncateShorterReplacement(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "agent.log")
+	if err := os.WriteFile(logPath, []byte("total_tokens: 10\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	acc, err := NewAccumulator(nil, logPath)
+	if err != nil {
+		t.Fatalf("NewAccumulator: %v", err)
+	}
+	if err := acc.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer acc.Stop()
+
+	appendLogLine(t, logPath, "total_tokens: 7000\n")
+	acc.tailLog()
+	if got := acc.Snapshot().Tokens; got != 7000 {
+		t.Fatalf("tokens before truncation = %d, want 7000", got)
+	}
+
+	if err := os.Truncate(logPath, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logPath, []byte("total_tokens: 9000\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	acc.tailLog()
+	if got := acc.Snapshot().Tokens; got != 16000 {
+		t.Errorf("tokens after shorter replacement = %d, want 16000 (7000+9000)", got)
 	}
 }

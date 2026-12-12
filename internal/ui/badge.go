@@ -40,20 +40,23 @@ type tickMsg time.Time
 
 // BadgeModel is the bubbletea model for the live exposure badge.
 type BadgeModel struct {
-	snapshot     SnapshotFunc
-	engine       *threshold.Engine
-	pid          int
-	status       threshold.Result
-	reviewPrompt bool
-	quitting     bool
-	lastExp      metrics.Exposure
-	onReview     func() // called when user approves continuing
-	onPauseChange func(bool) // called when the threshold pause starts/ends
+	snapshot      SnapshotFunc
+	engine        *threshold.Engine
+	pid           int
+	status        threshold.Result
+	reviewPrompt  bool
+	pauseErr      error
+	quitting      bool
+	lastExp       metrics.Exposure
+	onReview      func()     // called when user approves continuing
+	onPauseChange func(bool) // called when a delivered pause starts/ends
 }
 
 // NewBadge creates the badge model. onReview is called when the user
-// approves continuing past a threshold pause; onPauseChange is called
-// when the forced pause starts (true) and after an approved review (false).
+// approves continuing past a threshold pause; onPauseChange is called when a
+// pause was successfully delivered to the agent (true) and after an approved
+// or externally adopted review (false). A pause that could not be delivered
+// is never announced.
 func NewBadge(snap SnapshotFunc, eng *threshold.Engine, pid int, onReview func(), onPauseChange func(bool)) BadgeModel {
 	return BadgeModel{
 		snapshot:      snap,
@@ -80,6 +83,7 @@ func (m BadgeModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "y", "Y":
 			if m.reviewPrompt {
 				m.reviewPrompt = false
+				m.pauseErr = nil
 				if m.onReview != nil {
 					m.onReview()
 				}
@@ -99,15 +103,29 @@ func (m BadgeModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tickMsg:
 		exp := m.snapshot()
+		// A review recorded by the CLI (or another terminal) is adopted by the
+		// watch's saver; seeing a newer last_review means the prompt is stale.
+		if m.reviewPrompt && exp.LastReview.After(m.lastExp.LastReview) {
+			m.reviewPrompt = false
+			m.pauseErr = nil
+			if m.onPauseChange != nil {
+				m.onPauseChange(false)
+			}
+		}
 		m.lastExp = exp
 		m.status = m.engine.Evaluate(exp)
 		if m.status.Status == threshold.StatusExceeded && !m.reviewPrompt {
 			m.reviewPrompt = true
-			if m.onPauseChange != nil {
-				m.onPauseChange(true)
-			}
+			m.pauseErr = nil
+			// Only a pause that was actually delivered is announced. Without a
+			// PID there is nothing to signal, and a failed signal must not be
+			// persisted as a paused agent.
 			if m.pid > 0 {
-				_ = threshold.ForcePause(m.pid)
+				if err := threshold.ForcePause(m.pid); err != nil {
+					m.pauseErr = err
+				} else if m.onPauseChange != nil {
+					m.onPauseChange(true)
+				}
 			}
 		}
 		return m, tea.Tick(time.Second, func(t time.Time) tea.Msg {
@@ -122,7 +140,7 @@ func (m BadgeModel) View() string {
 		return ""
 	}
 	if m.reviewPrompt {
-		return renderReviewPrompt(m.lastExp, m.status)
+		return renderReviewPrompt(m.lastExp, m.status, m.pid, m.pauseErr)
 	}
 	return renderBadge(m.lastExp, m.status)
 }
@@ -145,7 +163,16 @@ func renderBadge(exp metrics.Exposure, res threshold.Result) string {
 	case threshold.StatusExceeded:
 		statusStr = exceedStyle.Render(statusLabel)
 	}
-	b.WriteString(fmt.Sprintf("  %s %s\n\n", labelStyle.Render("status:"), statusStr))
+	// A run that lost watcher events must not be presented as OK: the mutation
+	// count below may understate what the agent did.
+	if exp.Degraded && res.Status == threshold.StatusOK {
+		statusStr = warnStyle.Render("DEGRADED")
+	}
+	b.WriteString(fmt.Sprintf("  %s %s\n", labelStyle.Render("status:"), statusStr))
+	if exp.Degraded {
+		b.WriteString(renderDegraded(exp))
+	}
+	b.WriteString("\n")
 
 	b.WriteString(renderMetric("wall", formatDuration(exp.WallClockSec), res.WallClockPct))
 	b.WriteString("\n")
@@ -186,8 +213,19 @@ func renderBar(pct float64) string {
 	return bar
 }
 
-// renderReviewPrompt draws the forced-pause review prompt.
-func renderReviewPrompt(exp metrics.Exposure, res threshold.Result) string {
+// renderDegraded draws the lost-events warning shown by the badge and prompt.
+func renderDegraded(exp metrics.Exposure) string {
+	msg := exp.WatchError
+	if msg == "" {
+		msg = "mutation events may have been lost"
+	}
+	return warnStyle.Render("  watch: DEGRADED ("+msg+")") + "\n"
+}
+
+// renderReviewPrompt draws the forced-pause review prompt. It states plainly
+// when no pause was delivered (no PID, or the signal failed) instead of
+// implying the agent was stopped.
+func renderReviewPrompt(exp metrics.Exposure, res threshold.Result, pid int, pauseErr error) string {
 	var b strings.Builder
 	b.WriteString(exceedStyle.Render(" ⚠ THRESHOLD EXCEEDED"))
 	b.WriteString("\n\n")
@@ -200,6 +238,18 @@ func renderReviewPrompt(exp metrics.Exposure, res threshold.Result) string {
 	}
 	if contains(res.ExceededBy, "tokens") {
 		b.WriteString(fmt.Sprintf("  tokens:      %s\n", formatTokens(exp.Tokens)))
+	}
+	b.WriteString("\n")
+	switch {
+	case pid <= 0:
+		b.WriteString(warnStyle.Render("  No agent PID is known, so the agent was not paused."))
+		b.WriteString("\n")
+	case pauseErr != nil:
+		b.WriteString(exceedStyle.Render(fmt.Sprintf("  The threshold was crossed, but pausing agent pid %d failed: %v", pid, pauseErr)))
+		b.WriteString("\n")
+	}
+	if exp.Degraded {
+		b.WriteString(renderDegraded(exp))
 	}
 	b.WriteString("\n")
 	b.WriteString(promptStyle.Render("  Review the agent's work. Continue? [y/n]"))

@@ -147,6 +147,8 @@ The agent has crossed an exposure threshold:
 
 Press `y` to continue (resets all three exposure counters), `n` to stop monitoring.
 
+A pause is only delivered to an identified agent process: with no `--pid`, `agent.pid_file`, or `agent.name_pattern`, the badge states that the agent was not paused and `status` does not report PAUSED; a failed signal is shown in the prompt as well. Restarting `expgauge watch` continues the exposure window persisted in `run.json`; only `review` resets it. If the watcher reports an error (for example an event-queue overflow), the badge and `status` show DEGRADED instead of presenting a run that may have missed events as OK.
+
 ---
 
 ## Configuration

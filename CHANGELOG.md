@@ -12,6 +12,19 @@ versioning; git tags carry a `v` prefix.
   replaces the destination only after the copy completes.
 - `expgauge review` resumes an agent stopped by a threshold pause and reports a
   resume failure instead of printing unconditional success.
+- Mutation counting covers the whole watched tree: existing subdirectories are
+  registered at startup and directories created or moved in during the run are
+  added as they appear.
+- A pause is reported and persisted only after it was delivered. Without a PID
+  the badge says the agent was not paused, a failed signal is shown instead of
+  being recorded as paused, and a CLI review clears the live review prompt.
+- Restarting `watch` resumes the persisted exposure window; a persisted
+  `last_review` in the future is rejected instead of producing negative time.
+- The token tail waits for a newline-terminated record, so a token line split
+  across polls is counted once, and a log truncated and rewritten past its old
+  size is re-read from the start.
+- Watcher errors are drained and surfaced: a run that lost events is marked
+  degraded in the badge, `status`, and `run.json` instead of showing OK.
 
 ## 0.3.0 — 2026-11-04
 

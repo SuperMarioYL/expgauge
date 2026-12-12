@@ -141,6 +141,13 @@ func runWatch(cmd *cobra.Command, args []string) error {
 	}
 	defer acc.Stop()
 
+	// A restart continues the persisted unsupervised window: `expgauge review`
+	// is the only reset. Seed before the first save below so a stale run.json
+	// cannot be mistaken for a fresh run.
+	if err := resumeFromDisk(acc); err != nil {
+		return fmt.Errorf("resume previous run: %w", err)
+	}
+
 	// A run owns its timeline: start a fresh one so `export` cannot mix a
 	// previous run's snapshots (and their wall-clock) into this run's.
 	tlPath, err := timelinePath()
@@ -190,6 +197,23 @@ func runWatch(cmd *cobra.Command, args []string) error {
 	// Final state save on exit.
 	_ = saveState(acc.ToRunState(pid, cfg.WatchPaths))
 	return nil
+}
+
+// resumeFromDisk seeds a freshly started accumulator from the run state left
+// by an earlier watch. A missing state file (or one without a review time)
+// keeps the start-at-zero behavior of a brand new run.
+func resumeFromDisk(acc *metrics.Accumulator) error {
+	rs, err := loadState()
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("load previous run state: %w", err)
+	}
+	if rs.LastReview.IsZero() {
+		return nil
+	}
+	return acc.Resume(rs.LastReview, rs.Mutations, rs.Tokens, rs.Reviews)
 }
 
 // stateSaver periodically writes run state and appends timeline snapshots.
@@ -251,6 +275,13 @@ func runStatus(cmd *cobra.Command, args []string) error {
 	fmt.Printf("  tokens:      %s  (%.0f%% of %s)\n",
 		fmtTokens(exp.Tokens), res.TokensPct*100, fmtTokens(cfg.Thresholds.Tokens))
 	fmt.Printf("  reviews:     %d\n", rs.Reviews)
+	if rs.Degraded {
+		msg := rs.WatchError
+		if msg == "" {
+			msg = "mutation events may have been lost"
+		}
+		fmt.Printf("  watch:       DEGRADED (%s)\n", msg)
+	}
 	if rs.Paused {
 		fmt.Printf("  state:       PAUSED (awaiting review)\n")
 	}

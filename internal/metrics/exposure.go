@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -27,6 +28,10 @@ type Exposure struct {
 	Tokens       int64     `json:"tokens"`
 	StartedAt    time.Time `json:"started_at"`
 	LastReview   time.Time `json:"last_review"`
+	// Degraded is set when the watcher reported an error, so the mutation
+	// count may miss events. A degraded run must not be presented as OK.
+	Degraded   bool   `json:"degraded,omitempty"`
+	WatchError string `json:"watch_error,omitempty"`
 }
 
 // Snapshot is a timestamped exposure reading, used for JSONL export.
@@ -48,6 +53,10 @@ type RunState struct {
 	WatchPaths []string  `json:"watch_paths"`
 	LogPath    string    `json:"log_path"`
 	Paused     bool      `json:"paused"`
+	// Degraded records that the watcher lost events during this run, so a
+	// zero mutation count is not mistaken for an idle agent.
+	Degraded   bool   `json:"degraded,omitempty"`
+	WatchError string `json:"watch_error,omitempty"`
 }
 
 // Accumulator tracks live exposure for a single agent run.
@@ -65,6 +74,15 @@ type Accumulator struct {
 	doneCh     chan struct{}
 	logFile    *os.File
 	logReader  *bufio.Reader
+
+	// Log-tail bookkeeping. The token reader consumes complete lines only and
+	// re-reads from the start when the log was truncated in place.
+	logPending       string // unterminated fragment seen at EOF, retried next tick
+	logConsumed      int64  // bytes ended by the last consumed newline
+	logBoundaryKnown bool   // logConsumed points at a verified line boundary
+	logSize          int64  // file size observed at the last tail read
+
+	watchErr error // last fsnotify error; non-nil marks the run degraded
 }
 
 // NewAccumulator creates an accumulator that watches the given paths for
@@ -86,6 +104,13 @@ func NewAccumulator(watchPaths []string, logPath string) (*Accumulator, error) {
 			w.Close()
 			return nil, fmt.Errorf("watch path %s: %w", p, err)
 		}
+		// fsnotify watches one directory at a time. Register the existing
+		// subtree too, otherwise a repo whose edits happen in packages below
+		// the root would never move the mutation counter.
+		if err := watchSubdirectories(w, p); err != nil {
+			w.Close()
+			return nil, fmt.Errorf("watch path %s: %w", p, err)
+		}
 	}
 	return &Accumulator{
 		watcher: w,
@@ -93,6 +118,27 @@ func NewAccumulator(watchPaths []string, logPath string) (*Accumulator, error) {
 		stopCh:  make(chan struct{}),
 		doneCh:  make(chan struct{}),
 	}, nil
+}
+
+// watchSubdirectories registers root and every directory below it with the
+// watcher. .git and symlinked directories are skipped: the former is noise,
+// and filepath.WalkDir does not follow the latter.
+func watchSubdirectories(w *fsnotify.Watcher, root string) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type()&os.ModeSymlink != 0 || !d.IsDir() {
+			return nil
+		}
+		if d.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		if err := w.Add(path); err != nil {
+			return fmt.Errorf("watch %s: %w", path, err)
+		}
+		return nil
+	})
 }
 
 // Start begins watching for file mutations and parsing the log file.
@@ -111,16 +157,40 @@ func (a *Accumulator) Start() error {
 		}
 		// Tail semantics: exposure measures the current run, so start at EOF and
 		// ignore token lines written by previous sessions.
-		if _, err := f.Seek(0, io.SeekEnd); err != nil {
+		off, err := f.Seek(0, io.SeekEnd)
+		if err != nil {
 			f.Close()
 			a.watcher.Close()
 			return fmt.Errorf("seek agent log %s: %w", a.logPath, err)
 		}
+		a.mu.Lock()
 		a.logFile = f
 		a.logReader = bufio.NewReader(f)
+		// Remember the starting size so a truncation that happens before the
+		// first tick is still visible as a size drop.
+		a.logSize = off
+		a.logConsumed = off
+		a.mu.Unlock()
 	}
 
 	go a.watchLoop()
+	return nil
+}
+
+// Resume seeds the exposure window from a persisted run so restarting watch
+// continues the same unsupervised window instead of resetting it. A
+// last_review in the future is rejected rather than producing a negative
+// wall-clock.
+func (a *Accumulator) Resume(lastReview time.Time, mutations int, tokens int64, reviews int) error {
+	if lastReview.After(time.Now()) {
+		return fmt.Errorf("persisted last_review %s is in the future", lastReview.Format(time.RFC3339))
+	}
+	a.mu.Lock()
+	a.lastReview = lastReview
+	a.mutations = mutations
+	a.tokens = tokens
+	a.reviews = reviews
+	a.mu.Unlock()
 	return nil
 }
 
@@ -141,23 +211,50 @@ func (a *Accumulator) watchLoop() {
 				return
 			}
 			a.handleEvent(event)
+		case err, ok := <-a.watcher.Errors:
+			// fsnotify's Errors channel is unbuffered. If nobody receives, the
+			// backend blocks and mutation counting freezes silently. Drain it
+			// and remember the failure so the run is reported as degraded.
+			if !ok {
+				return
+			}
+			a.recordWatchError(err)
 		case <-ticker.C:
 			a.tailLog()
 		}
 	}
 }
 
+// recordWatchError marks the run as degraded and keeps the last error for
+// run.json and the UI.
+func (a *Accumulator) recordWatchError(err error) {
+	a.mu.Lock()
+	a.watchErr = err
+	a.mu.Unlock()
+}
+
 // handleEvent classifies a filesystem event as state-mutating.
 func (a *Accumulator) handleEvent(event fsnotify.Event) {
-	if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) != 0 {
-		// Ignore editor temp files and swap files.
-		base := filepath.Base(event.Name)
-		if isTempFile(base) {
-			return
+	if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) == 0 {
+		return
+	}
+	// Ignore editor temp files and swap files.
+	if isTempFile(filepath.Base(event.Name)) {
+		return
+	}
+	a.mu.Lock()
+	a.mutations++
+	a.mu.Unlock()
+
+	// A new directory (or one moved into the tree) must be watched before any
+	// file created inside it can be counted. Its existing contents are
+	// registered too, but the Create event itself counts once.
+	if event.Op&(fsnotify.Create|fsnotify.Rename) != 0 {
+		if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
+			if err := watchSubdirectories(a.watcher, event.Name); err != nil {
+				a.recordWatchError(err)
+			}
 		}
-		a.mu.Lock()
-		a.mutations++
-		a.mu.Unlock()
 	}
 }
 
@@ -196,23 +293,57 @@ func (a *Accumulator) tailLog() {
 	}
 	for {
 		line, err := reader.ReadString('\n')
-		if line != "" {
-			for _, re := range tokenPatterns {
-				m := re.FindStringSubmatch(line)
-				if len(m) >= 2 {
-					if n, perr := strconv.ParseInt(m[1], 10, 64); perr == nil {
-						a.mu.Lock()
-						a.tokens += n
-						a.mu.Unlock()
-						break
-					}
-				}
-			}
+		// Only a newline-terminated record is a complete token line. A fragment
+		// returned with io.EOF is held back so the next tick credits the whole
+		// record once instead of the two halves separately (or not at all).
+		if strings.HasSuffix(line, "\n") {
+			a.creditTokenLine(line)
+		} else if line != "" {
+			a.mu.Lock()
+			a.logPending += line
+			a.mu.Unlock()
 		}
 		if err != nil {
-			return
+			break
 		}
 	}
+	a.recordLogSize()
+}
+
+// creditTokenLine adds a complete line's token usage and advances the
+// consumed-byte marker to its terminating newline. A fragment held from an
+// earlier tick is prepended so the whole record is credited exactly once.
+func (a *Accumulator) creditTokenLine(line string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	line = a.logPending + line
+	a.logPending = ""
+	a.logConsumed += int64(len(line))
+	a.logBoundaryKnown = true
+	for _, re := range tokenPatterns {
+		m := re.FindStringSubmatch(line)
+		if len(m) >= 2 {
+			if n, err := strconv.ParseInt(m[1], 10, 64); err == nil {
+				a.tokens += n
+				return
+			}
+		}
+	}
+}
+
+// recordLogSize remembers the size observed at the end of a tail read so the
+// next read can detect a size drop.
+func (a *Accumulator) recordLogSize() {
+	if a.logFile == nil {
+		return
+	}
+	info, err := a.logFile.Stat()
+	if err != nil {
+		return
+	}
+	a.mu.Lock()
+	a.logSize = info.Size()
+	a.mu.Unlock()
 }
 
 // logTailReader returns the reader positioned to continue the token tail,
@@ -220,6 +351,11 @@ func (a *Accumulator) tailLog() {
 // logrotate-style rotation replaced it. Without this the descriptor Start
 // opened sits past EOF after a rotation and token burn silently stops being
 // counted for the rest of the run.
+//
+// Truncation is detected by the size drop since the last successful tail read,
+// not by comparing the current size with the descriptor offset: a log that is
+// truncated and rewritten past its old size before the next tick would
+// otherwise look like an append and its head would never be counted.
 func (a *Accumulator) logTailReader() *bufio.Reader {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -234,28 +370,52 @@ func (a *Accumulator) logTailReader() *bufio.Reader {
 	if err != nil {
 		return a.logReader
 	}
-	if os.SameFile(onDisk, held) {
-		pos, err := a.logFile.Seek(0, io.SeekCurrent)
-		if err != nil || onDisk.Size() >= pos {
+	if !os.SameFile(onDisk, held) {
+		// Replaced by a new file: follow the path to it.
+		f, err := os.Open(a.logPath)
+		if err != nil {
 			return a.logReader
 		}
-		// Truncated in place: the descriptor points past the new EOF, so read
-		// the replacement content from the start.
+		a.logFile.Close()
+		a.logFile = f
+		a.logReader = bufio.NewReader(f)
+		a.resetLogTail()
+		return a.logReader
+	}
+	if onDisk.Size() < a.logSize || a.logPrefixRewritten() {
+		// Truncated in place (or rewritten beneath the bytes already read):
+		// read the replacement content from the start.
 		if _, err := a.logFile.Seek(0, io.SeekStart); err != nil {
 			return a.logReader
 		}
 		a.logReader.Reset(a.logFile)
-		return a.logReader
+		a.resetLogTail()
 	}
-	// Replaced by a new file: follow the path to it.
-	f, err := os.Open(a.logPath)
-	if err != nil {
-		return a.logReader
-	}
-	a.logFile.Close()
-	a.logFile = f
-	a.logReader = bufio.NewReader(f)
 	return a.logReader
+}
+
+// logPrefixRewritten reports whether the byte that ended the last consumed
+// line is no longer a newline. A truncate-and-rewrite that regrew past the old
+// size leaves the old offset pointing into the middle of the replacement, so
+// the size check alone cannot see it.
+func (a *Accumulator) logPrefixRewritten() bool {
+	if !a.logBoundaryKnown || a.logConsumed <= 0 {
+		return false
+	}
+	var last [1]byte
+	if _, err := a.logFile.ReadAt(last[:], a.logConsumed-1); err != nil {
+		return false
+	}
+	return last[0] != '\n'
+}
+
+// resetLogTail clears the reader's accumulated tail position after a rewind
+// or file replacement.
+func (a *Accumulator) resetLogTail() {
+	a.logPending = ""
+	a.logConsumed = 0
+	a.logBoundaryKnown = false
+	a.logSize = 0
 }
 
 // Stop halts the accumulator and releases resources.
@@ -278,13 +438,18 @@ func (a *Accumulator) Snapshot() Exposure {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := time.Now()
-	return Exposure{
+	exp := Exposure{
 		WallClockSec: int64(now.Sub(a.lastReview).Seconds()),
 		Mutations:    a.mutations,
 		Tokens:       a.tokens,
 		StartedAt:    a.startedAt,
 		LastReview:   a.lastReview,
+		Degraded:     a.watchErr != nil,
 	}
+	if a.watchErr != nil {
+		exp.WatchError = a.watchErr.Error()
+	}
+	return exp
 }
 
 // Review marks a human review checkpoint. Exposure is measured as the
@@ -337,7 +502,7 @@ func (a *Accumulator) SetPaused(paused bool) {
 func (a *Accumulator) ToRunState(pid int, watchPaths []string) RunState {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return RunState{
+	rs := RunState{
 		PID:        pid,
 		StartedAt:  a.startedAt,
 		LastReview: a.lastReview,
@@ -347,7 +512,12 @@ func (a *Accumulator) ToRunState(pid int, watchPaths []string) RunState {
 		WatchPaths: watchPaths,
 		LogPath:    a.logPath,
 		Paused:     a.paused,
+		Degraded:   a.watchErr != nil,
 	}
+	if a.watchErr != nil {
+		rs.WatchError = a.watchErr.Error()
+	}
+	return rs
 }
 
 // ExposureFromRunState computes live exposure from a persisted run state.
