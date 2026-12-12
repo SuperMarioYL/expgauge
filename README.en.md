@@ -62,7 +62,7 @@ This is not per-request observability. This is not per-action risk scoring. This
 ### Install
 
 ```bash
-go install github.com/SuperMarioYL/expgauge@latest
+go install github.com/SuperMarioYL/expgauge/cmd/expgauge@latest
 ```
 
 Or build from source:
@@ -126,9 +126,9 @@ When `expgauge watch` starts, the terminal shows a live exposure badge:
 
   status: OK
 
-  wall 0m05s  ██░░░░░░░░░░░░░░░░░░  0%
-  mut  3       ██████░░░░░░░░░░░░░░  6%
-  tok  12.5K   █░░░░░░░░░░░░░░░░░░░  1%
+  wall 1h12m  █████████░░░░░░░  60%
+  mut  18  █████░░░░░░░░░░░  36%
+  tok  640.0K  ██████████░░░░░░  64%
 
   [q] quit
 ```

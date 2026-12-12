@@ -62,7 +62,7 @@ expgauge 填补这个空白：
 ### 安装
 
 ```bash
-go install github.com/SuperMarioYL/expgauge@latest
+go install github.com/SuperMarioYL/expgauge/cmd/expgauge@latest
 ```
 
 或从源码构建：
@@ -126,9 +126,9 @@ expgauge export -o timeline.jsonl
 
   status: OK
 
-  wall 0m05s  ██░░░░░░░░░░░░░░░░░░  0%
-  mut  3       ██████░░░░░░░░░░░░░░  6%
-  tok  12.5K   █░░░░░░░░░░░░░░░░░░░  1%
+  wall 1h12m  █████████░░░░░░░  60%
+  mut  18  █████░░░░░░░░░░░  36%
+  tok  640.0K  ██████████░░░░░░  64%
 
   [q] quit
 ```

@@ -62,7 +62,7 @@
     "steps": [
       {
         "label": "Live badge and threshold pause",
-        "body": "Attach expgauge to the fake agent and cross the 3-second wall-clock threshold.",
+        "body": "Two frames from one watch session: the live badge at 2s, then the threshold prompt on the next tick after a log line and a new source file arrive.",
         "command": "expgauge watch --pid <fake agent> --paths <work dir> --log <sandbox>/agent.log",
         "output": " expgauge  exposure badge\n\n  status: OK\n\n  wall 2s  ██████████░░░░░░  67%\n  mut  1   ░░░░░░░░░░░░░░░░  2%\n  tok  0   ░░░░░░░░░░░░░░░░  0%\n\n  [q] quit\n\n ⚠ THRESHOLD EXCEEDED\n\nThe agent has crossed an exposure threshold:\n\n  wall-clock:  3s\n\n  Review the agent's work. Continue? [y/n]",
         "image": "/assets/demo/step-1-light.svg",
@@ -109,9 +109,9 @@
         "imageDark": "/assets/demo/step-6-dark.svg"
       },
       {
-        "label": "Export a longer run",
-        "body": "A longer watched run records the snapshot that the export copies.",
-        "command": "expgauge watch --pid <fake agent> --paths <work dir> --log <sandbox>/agent.log  # 67s, then q",
+        "label": "Snapshot from a longer run",
+        "body": "Status after a 67-second watched run: the minute saver has written one snapshot for the export to copy.",
+        "command": "expgauge status",
         "output": "expgauge status\n  pid:         99326\n  started:     2026-12-13T03:44:12+08:00\n  last review: 2026-12-13T03:44:12+08:00\n  wall-clock:  1m08s  (1% of 2h00m00s)\n  mutations:   2  (4% of 50)\n  tokens:      8.1K  (1% of 1.0M)\n  reviews:     0",
         "image": "/assets/demo/step-7-light.svg",
         "imageDark": "/assets/demo/step-7-dark.svg"
@@ -140,7 +140,7 @@
     "steps": [
       {
         "title": "Install",
-        "code": "go install github.com/SuperMarioYL/expgauge@latest"
+        "code": "go install github.com/SuperMarioYL/expgauge/cmd/expgauge@latest"
       },
       {
         "title": "Watch your agent",
@@ -222,8 +222,8 @@
           "en": "Configure thresholds"
         },
         "body": {
-          "zh": "默认阈值：2 小时运行时长 / 50 次状态变更 / 100 万 token 消耗。所有阈值都可在 ~/.expgauge.yaml 中按项目覆盖。",
-          "en": "Default thresholds: 2h wall-clock / 50 mutations / 1M tokens. All configurable via ~/.expgauge.yaml with per-project overrides."
+          "zh": "默认阈值：2 小时运行时长 / 50 次状态变更 / 100 万 token 消耗。三项阈值都可在全局配置文件 ~/.expgauge.yaml 中调整。",
+          "en": "Default thresholds: 2h wall-clock / 50 mutations / 1M tokens. All three are configurable in the single global ~/.expgauge.yaml file."
         },
         "code": "# ~/.expgauge.yaml\nthresholds:\n  wall_clock_sec: 7200\n  mutations: 50\n  tokens: 1000000\nwatch_paths:\n  - ./src\n  - ./configs\nagent:\n  name_pattern: \"deepseek|qwen|reasonix\""
       }

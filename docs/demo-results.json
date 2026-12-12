@@ -19,7 +19,7 @@
       "label": "Live badge and threshold pause",
       "command": "expgauge watch --pid <fake agent> --paths <work dir> --log <sandbox>/agent.log",
       "output": " expgauge  exposure badge\n\n  status: OK\n\n  wall 2s  ██████████░░░░░░  67%\n  mut  1   ░░░░░░░░░░░░░░░░  2%\n  tok  0   ░░░░░░░░░░░░░░░░  0%\n\n  [q] quit\n\n ⚠ THRESHOLD EXCEEDED\n\nThe agent has crossed an exposure threshold:\n\n  wall-clock:  3s\n\n  Review the agent's work. Continue? [y/n]",
-      "note": "Rendered TUI with escape codes omitted. The 3-second wall-clock threshold crosses while the agent log line and a new source file arrive; the prompt appears on the following tick.",
+      "note": "Two frames from one watch session, escape codes omitted: the live badge frame at 2s, then the threshold prompt frame on the following tick after the agent log line and a new source file arrive.",
       "exit_code": 0
     },
     {
@@ -53,10 +53,10 @@
       "exit_code": 0
     },
     {
-      "label": "Export a longer run",
-      "command": "expgauge watch --pid <fake agent> --paths <work dir> --log <sandbox>/agent.log  # 67s, then q",
+      "label": "Snapshot from a longer run",
+      "command": "expgauge status",
       "output": "expgauge status\n  pid:         99326\n  started:     2026-12-13T03:44:12+08:00\n  last review: 2026-12-13T03:44:12+08:00\n  wall-clock:  1m08s  (1% of 2h00m00s)\n  mutations:   2  (4% of 50)\n  tokens:      8.1K  (1% of 1.0M)\n  reviews:     0",
-      "note": "The 60-second saver wrote one snapshot, so export has one real record to copy.",
+      "note": "Status after a 67-second `expgauge watch` run, quit with q before the threshold; the 60-second saver wrote one snapshot, so export has one real record to copy.",
       "exit_code": 0
     },
     {
