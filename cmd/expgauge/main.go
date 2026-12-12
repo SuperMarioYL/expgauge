@@ -329,48 +329,7 @@ func runExport(cmd *cobra.Command, args []string) error {
 	if exportOut == "" {
 		return export.ExportTimeline(tlPath, os.Stdout)
 	}
-	return exportTimelineToFile(tlPath, exportOut)
-}
-
-// exportTimelineToFile copies the timeline into path. It refuses to write over
-// the timeline it is reading, and it replaces the destination only after the
-// copy completed so a failed export cannot destroy earlier output.
-func exportTimelineToFile(srcPath, dstPath string) error {
-	srcAbs, err := filepath.Abs(srcPath)
-	if err != nil {
-		return fmt.Errorf("resolve timeline path: %w", err)
-	}
-	dstAbs, err := filepath.Abs(dstPath)
-	if err != nil {
-		return fmt.Errorf("resolve output path: %w", err)
-	}
-	if srcInfo, err := os.Stat(srcAbs); err == nil {
-		if dstInfo, err := os.Stat(dstAbs); err == nil && os.SameFile(srcInfo, dstInfo) {
-			return fmt.Errorf("refusing to export over the timeline being read: output %s and source %s are the same file", dstAbs, srcAbs)
-		}
-	}
-
-	tmp, err := os.CreateTemp(filepath.Dir(dstPath), "."+filepath.Base(dstPath)+".tmp-*")
-	if err != nil {
-		return fmt.Errorf("create temporary output: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName) // no-op once the rename succeeds
-
-	if err := export.ExportTimeline(srcPath, tmp); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temporary output: %w", err)
-	}
-	if err := os.Chmod(tmpName, 0644); err != nil {
-		return fmt.Errorf("set output permissions: %w", err)
-	}
-	if err := os.Rename(tmpName, dstPath); err != nil {
-		return fmt.Errorf("replace %s: %w", dstPath, err)
-	}
-	return nil
+	return export.ExportTimelineToFile(tlPath, exportOut)
 }
 
 // --- state file helpers ---

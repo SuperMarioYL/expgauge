@@ -73,6 +73,8 @@ cd expgauge
 go build -o expgauge ./cmd/expgauge
 ```
 
+Prebuilt binaries for Linux, macOS, and Windows (amd64 / arm64) are also published on [Releases](https://github.com/SuperMarioYL/expgauge/releases), with a `checksums.txt` in each release.
+
 ### First run
 
 ```bash
@@ -147,6 +149,14 @@ The agent has crossed an exposure threshold:
 
 Press `y` to continue (resets all three exposure counters), `n` to stop monitoring.
 
+The real recording is [`assets/demo.cast`](./assets/demo.cast) (asciicast v2, 100×30, about 8 seconds): a 3-second wall-clock threshold makes `watch` stop the fake agent, declining the prompt leaves the process in state T, and `expgauge status` prints PAUSED. `expgauge review` then sends SIGCONT, clears all three counters, and the process returns to state S. Play it locally:
+
+```bash
+asciinema play assets/demo.cast
+```
+
+The recording script is [`assets/demo.tape`](./assets/demo.tape); it runs the same commands against the real binary with a sandboxed HOME. Exact commands and outputs are also recorded in [`docs/demo-results.json`](./docs/demo-results.json).
+
 A pause is only delivered to an identified agent process: with no `--pid`, `agent.pid_file`, or `agent.name_pattern`, the badge states that the agent was not paused and `status` does not report PAUSED; a failed signal is shown in the prompt as well. Restarting `expgauge watch` continues the exposure window persisted in `run.json`; only `review` resets it. If the watcher reports an error (for example an event-queue overflow), the badge and `status` show DEGRADED instead of presenting a run that may have missed events as OK.
 
 ---
@@ -207,6 +217,7 @@ Data flow:
 | v0.1 | Core: CLI watch + status + threshold pause + JSONL export | ✅ Implemented |
 | v0.2 | Review lifecycle, per-run token tail, autonomy summary in status, `--version` | ✅ Implemented |
 | v0.3 | Attach validation (paths / log / PID), log-rotation tail, per-run timeline, version-surface lockstep | ✅ Implemented |
+| v0.4 | Tree-wide mutations, resumable watch window, delivered-only pause, CLI review resume, inline config comments, tail/watcher hardening | ✅ Implemented |
 | Later | Multi-agent orchestration, cloud-hosted metrics, web dashboard | Planned |
 
 ---

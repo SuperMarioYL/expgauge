@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -112,5 +113,104 @@ func TestExportTimeline_MissingFile(t *testing.T) {
 	err := ExportTimeline("/nonexistent/timeline.jsonl", &buf)
 	if err == nil {
 		t.Error("expected error for missing file")
+	}
+}
+
+func TestExportTimelineToFile_RefusesToOverwriteSource(t *testing.T) {
+	dir := t.TempDir()
+	srcPath := filepath.Join(dir, "timeline.jsonl")
+	snapshots := []metrics.Snapshot{
+		{Timestamp: time.Now(), WallClockSec: 60, Mutations: 1, Tokens: 100},
+		{Timestamp: time.Now(), WallClockSec: 120, Mutations: 3, Tokens: 300},
+	}
+	if err := WriteFile(srcPath, snapshots); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	before, err := os.ReadFile(srcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = ExportTimelineToFile(srcPath, srcPath)
+	if err == nil {
+		t.Fatal("export over the source timeline succeeded, want an error")
+	}
+	if !strings.Contains(err.Error(), "refusing to export over the timeline") {
+		t.Errorf("error = %q, want it to name the collision", err)
+	}
+	after, err := os.ReadFile(srcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Errorf("timeline changed after refused export:\nbefore %q\nafter  %q", before, after)
+	}
+}
+
+func TestExportTimelineToFile_WritesByteIdenticalCopy(t *testing.T) {
+	dir := t.TempDir()
+	srcPath := filepath.Join(dir, "timeline.jsonl")
+	snapshots := []metrics.Snapshot{
+		{Timestamp: time.Now(), WallClockSec: 60, Mutations: 1, Tokens: 100},
+		{Timestamp: time.Now(), WallClockSec: 120, Mutations: 3, Tokens: 300},
+	}
+	if err := WriteFile(srcPath, snapshots); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	want, err := os.ReadFile(srcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstPath := filepath.Join(t.TempDir(), "copy.jsonl")
+	if err := os.WriteFile(dstPath, []byte("old contents\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ExportTimelineToFile(srcPath, dstPath); err != nil {
+		t.Fatalf("ExportTimelineToFile: %v", err)
+	}
+	got, err := os.ReadFile(dstPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Errorf("copy = %q, want %q", got, want)
+	}
+	leftovers, err := filepath.Glob(filepath.Join(filepath.Dir(dstPath), ".copy.jsonl.tmp-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leftovers) != 0 {
+		t.Errorf("temporary files left behind: %v", leftovers)
+	}
+}
+
+func TestExportTimelineToFile_FailedCopyKeepsDestination(t *testing.T) {
+	dir := t.TempDir()
+	srcPath := filepath.Join(dir, "timeline.jsonl")
+	if err := os.WriteFile(srcPath, []byte("{\"wall_clock_sec\":60}\nnot-json\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	dstPath := filepath.Join(t.TempDir(), "copy.jsonl")
+	if err := os.WriteFile(dstPath, []byte("keep me\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ExportTimelineToFile(srcPath, dstPath); err == nil {
+		t.Fatal("export of a malformed timeline succeeded, want an error")
+	}
+	got, err := os.ReadFile(dstPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "keep me\n" {
+		t.Errorf("destination = %q after failed export, want it untouched", got)
+	}
+	leftovers, err := filepath.Glob(filepath.Join(filepath.Dir(dstPath), ".copy.jsonl.tmp-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leftovers) != 0 {
+		t.Errorf("temporary files left behind: %v", leftovers)
 	}
 }

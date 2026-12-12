@@ -55,11 +55,11 @@ func New(t Thresholds) *Engine {
 
 // Result captures the outcome of an evaluation.
 type Result struct {
-	Status     Status
-	ExceededBy []string
+	Status       Status
+	ExceededBy   []string
 	WallClockPct float64
 	MutationsPct float64
-	TokensPct  float64
+	TokensPct    float64
 }
 
 // Evaluate checks the exposure against all three thresholds.

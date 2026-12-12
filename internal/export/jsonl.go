@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/SuperMarioYL/expgauge/internal/metrics"
 )
@@ -60,6 +61,50 @@ func ExportTimeline(srcPath string, w io.Writer) error {
 		}
 	}
 	return bw.Flush()
+}
+
+// ExportTimelineToFile re-exports the timeline at srcPath into dstPath.
+//
+// Exporting over the timeline being read would truncate the source before the
+// decoder sees it, so the same-file case is refused. The destination is
+// replaced only after the copy completed, which keeps an earlier output file
+// intact when the source turns out to be malformed.
+func ExportTimelineToFile(srcPath, dstPath string) error {
+	srcAbs, err := filepath.Abs(srcPath)
+	if err != nil {
+		return fmt.Errorf("resolve timeline path: %w", err)
+	}
+	dstAbs, err := filepath.Abs(dstPath)
+	if err != nil {
+		return fmt.Errorf("resolve output path: %w", err)
+	}
+	if srcInfo, err := os.Stat(srcAbs); err == nil {
+		if dstInfo, err := os.Stat(dstAbs); err == nil && os.SameFile(srcInfo, dstInfo) {
+			return fmt.Errorf("refusing to export over the timeline being read: output %s and source %s are the same file", dstAbs, srcAbs)
+		}
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(dstPath), "."+filepath.Base(dstPath)+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("create temporary output: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // no-op once the rename succeeds
+
+	if err := ExportTimeline(srcPath, tmp); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temporary output: %w", err)
+	}
+	if err := os.Chmod(tmpName, 0644); err != nil {
+		return fmt.Errorf("set output permissions: %w", err)
+	}
+	if err := os.Rename(tmpName, dstPath); err != nil {
+		return fmt.Errorf("replace %s: %w", dstPath, err)
+	}
+	return nil
 }
 
 // AppendSnapshot appends a single snapshot to a JSONL timeline file.
