@@ -1,5 +1,5 @@
 # expgauge config — tracks wall-clock, mutations, and token burn
-# Place at ~/.expgauge.yaml (or pass --config)
+# Place at ~/.expgauge.yaml
 watch_paths:
   - /home/user/my-project
 
